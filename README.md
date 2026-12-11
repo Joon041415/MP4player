@@ -39,5 +39,4 @@ The full license texts are included in the "licenses" folder:
 These libraries are used as separate, replaceable DLLs; you may replace
 them with your own modified versions.
 
-Source code of the libraries above is available on request at:
-[본인 연락처 또는 소스 보관 위치]
+
