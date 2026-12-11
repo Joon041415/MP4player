@@ -5,8 +5,7 @@ MP4 플레이어
 꼭 필요한 기능만 있음.
 
 ```의존성 설치```
-py -m pip install -r requirements.txt pyinstaller
-py -m PyInstaller --noconfirm --windowed --onedir --name MP4Player mp4player.py
+pip install "PySide6>=6.6"
 
 ``` 실행```
 py mp4player.py
