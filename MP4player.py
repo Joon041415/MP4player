@@ -13,14 +13,16 @@ MP4 플레이어 (Windows용 / PySide6)
   좌 / 우      5초 뒤로 / 앞으로
   상 / 하      볼륨 +5 / -5   (영상 위 마우스 휠도 동일)
   M            음소거
+  A / S        음성 트랙 / 자막 트랙 순환 (mkv 등 여러 트랙이 있을 때)
   Ctrl+O       파일 열기
 """
 import os
+import re
 import sys
 
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtMultimedia import QAudio, QAudioOutput, QMediaPlayer
+from PySide6.QtGui import QActionGroup, QKeySequence, QShortcut
+from PySide6.QtMultimedia import QAudio, QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,7 +43,7 @@ from PySide6.QtWidgets import (
 APP_NAME = "MP4 플레이어"
 ORG = "MP4Player"
 PROG_ID = "MP4Player.File"
-DEFAULT_EXTS = [".mp4"]
+DEFAULT_EXTS = [".mp4", ".mkv"]
 VIDEO_EXTS = {".mp4", ".m4v", ".mkv", ".avi", ".mov", ".wmv", ".webm"}
 VIDEO_FILTER = "동영상 (*.mp4 *.m4v *.mkv *.avi *.mov *.wmv *.webm);;모든 파일 (*.*)"
 
@@ -52,6 +54,8 @@ QWidget#controls QLabel { color: #e8e8ec; font-size: 13px; }
 QToolButton { background: transparent; border: none; color: #e8e8ec;
               padding: 4px 8px; border-radius: 4px; font-size: 16px; }
 QToolButton:hover { background: #34343c; }
+QToolButton::menu-indicator { image: none; }
+QLabel#subtitle { background: #000000; color: #ffffff; font-size: 20px; padding: 4px 16px; }
 QSlider::groove:horizontal { height: 4px; background: #4a4a54; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #4c8dff; border-radius: 2px; }
 QSlider::handle:horizontal { width: 12px; height: 12px; margin: -4px 0;
@@ -305,6 +309,15 @@ class Player(QMainWindow):
         self.video = VideoView()
         self.player.setVideoOutput(self.video)
 
+        # 자막 표시줄 (자막 트랙을 켰을 때만 보임)
+        self.sub_label = QLabel("")
+        self.sub_label.setObjectName("subtitle")
+        self.sub_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.sub_label.setWordWrap(True)
+        self.sub_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.sub_label.setMinimumHeight(60)
+        self.sub_label.hide()
+
         # 컨트롤 바
         self.controls = QWidget()
         self.controls.setObjectName("controls")
@@ -312,6 +325,7 @@ class Player(QMainWindow):
 
         self.btn_open = self._button("📂", "열기 (Ctrl+O)")
         self.btn_play = self._button("▶", "재생 / 일시정지 (Space)")
+        self.btn_tracks = self._button("💬", "음성 / 자막 선택 (A / S)")
         self.btn_mute = self._button("🔊", "음소거 (M)")
         self.btn_full = self._button("⛶", "전체화면 (F11)")
 
@@ -338,7 +352,7 @@ class Player(QMainWindow):
         for w in (self.btn_open, self.btn_play, self.cur_label):
             row.addWidget(w)
         row.addWidget(self.seek, 1)
-        for w in (self.total_label, self.btn_mute, self.vol, self.vol_label, self.btn_full):
+        for w in (self.total_label, self.btn_tracks, self.btn_mute, self.vol, self.vol_label, self.btn_full):
             row.addWidget(w)
 
         central = QWidget()
@@ -346,6 +360,7 @@ class Player(QMainWindow):
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
         col.addWidget(self.video, 1)
+        col.addWidget(self.sub_label)
         col.addWidget(self.controls)
         self.setCentralWidget(central)
 
@@ -359,6 +374,12 @@ class Player(QMainWindow):
         self.player.durationChanged.connect(self._on_duration)
         self.player.playbackStateChanged.connect(self._on_state)
         self.player.errorOccurred.connect(self._on_error)
+
+        self.track_menu = QMenu(self)
+        self.track_menu.aboutToShow.connect(self._build_track_menu)
+        self.btn_tracks.setMenu(self.track_menu)
+        self.btn_tracks.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.video.videoSink().subtitleTextChanged.connect(self._on_subtitle_text)
 
         self.seek.seeking.connect(self._on_seek_user)
         self.vol.valueChanged.connect(self._apply_volume)
@@ -389,6 +410,8 @@ class Player(QMainWindow):
             ("Up", lambda: self.nudge_volume(5)),
             ("Down", lambda: self.nudge_volume(-5)),
             ("M", self.toggle_mute),
+            ("A", self.cycle_audio),
+            ("S", self.cycle_subtitle),
             ("Ctrl+O", self.open_dialog),
         ):
             QShortcut(QKeySequence(key), self, activated=fn)
@@ -423,6 +446,8 @@ class Player(QMainWindow):
             QMessageBox.warning(self, APP_NAME, f"파일을 찾을 수 없습니다.\n{path}")
             return
         self.settings.setValue("last_dir", os.path.dirname(path))
+        self.sub_label.clear()
+        self.sub_label.hide()
         self.player.setSource(QUrl.fromLocalFile(path))
         self.setWindowTitle(f"{os.path.basename(path)} - {APP_NAME}")
         self.player.play()
@@ -475,7 +500,73 @@ class Player(QMainWindow):
 
     def _on_error(self, error, message):
         if error != QMediaPlayer.Error.NoError:
-            QMessageBox.warning(self, APP_NAME, f"재생할 수 없습니다.\n{message}")
+            QMessageBox.warning(self, APP_NAME, f"재생할 수 없습니다.\n{message}\n\n"
+                                "(mkv 안의 영상/음성 코덱이 지원되지 않는 경우일 수 있습니다)")
+
+    # ---- 음성 / 자막 트랙 ----
+    @staticmethod
+    def _track_label(meta, index):
+        parts = [meta.stringValue(QMediaMetaData.Key.Language),
+                 meta.stringValue(QMediaMetaData.Key.Title)]
+        text = " - ".join(p for p in parts if p)
+        return f"{index + 1}. {text}" if text else f"트랙 {index + 1}"
+
+    def _build_track_menu(self):
+        menu = self.track_menu
+        for group in menu.findChildren(QActionGroup):
+            group.deleteLater()
+        menu.clear()
+        audio = self.player.audioTracks()
+        subs = self.player.subtitleTracks()
+        if not audio and not subs:
+            menu.addAction("(선택할 수 있는 트랙이 없습니다)").setEnabled(False)
+            return
+        if audio:
+            menu.addSection("음성")
+            group = QActionGroup(menu)
+            current = self.player.activeAudioTrack()
+            for i, meta in enumerate(audio):
+                act = menu.addAction(self._track_label(meta, i))
+                act.setCheckable(True)
+                act.setChecked(i == current)
+                group.addAction(act)
+                act.triggered.connect(lambda _=False, i=i: self.player.setActiveAudioTrack(i))
+        if subs:
+            menu.addSection("자막")
+            group = QActionGroup(menu)
+            current = self.player.activeSubtitleTrack()
+            off = menu.addAction("끄기")
+            off.setCheckable(True)
+            off.setChecked(current < 0)
+            group.addAction(off)
+            off.triggered.connect(lambda _=False: self._set_subtitle(-1))
+            for i, meta in enumerate(subs):
+                act = menu.addAction(self._track_label(meta, i))
+                act.setCheckable(True)
+                act.setChecked(i == current)
+                group.addAction(act)
+                act.triggered.connect(lambda _=False, i=i: self._set_subtitle(i))
+
+    def _set_subtitle(self, index):
+        self.player.setActiveSubtitleTrack(index)
+        self.sub_label.clear()
+        self.sub_label.setVisible(index >= 0)
+
+    def cycle_audio(self):
+        count = len(self.player.audioTracks())
+        if count > 1:
+            self.player.setActiveAudioTrack((self.player.activeAudioTrack() + 1) % count)
+
+    def cycle_subtitle(self):
+        count = len(self.player.subtitleTracks())
+        if count:
+            nxt = self.player.activeSubtitleTrack() + 1
+            self._set_subtitle(nxt if nxt < count else -1)
+
+    def _on_subtitle_text(self, text):
+        text = re.sub(r"\{[^}]*\}", "", text)  # ASS 효과 코드
+        text = re.sub(r"<[^>]+>", "", text)      # <i> 같은 태그
+        self.sub_label.setText(text.strip())
 
     # ---- 볼륨 ----
     def _apply_volume(self, value):
@@ -537,7 +628,7 @@ class Player(QMainWindow):
     def _hide_idle(self):
         if not self.isFullScreen():
             return
-        if self.controls.underMouse():  # 컨트롤 위에 마우스가 있으면 유지
+        if self.controls.underMouse() or QApplication.activePopupWidget():  # 컨트롤/메뉴 사용 중이면 유지
             self.idle_timer.start(2500)
             return
         self.controls.hide()
@@ -556,7 +647,7 @@ class Player(QMainWindow):
         menu.addAction("열기").triggered.connect(self.open_dialog)
         menu.addAction("전체화면 / 창 모드").triggered.connect(lambda: self.toggle_fullscreen())
         menu.addSeparator()
-        menu.addAction("확장자 연결 등록 (.mp4)").triggered.connect(lambda: do_register(self))
+        menu.addAction("확장자 연결 등록 (.mp4 .mkv)").triggered.connect(lambda: do_register(self))
         menu.addAction("확장자 연결 해제").triggered.connect(lambda: do_unregister(self))
         menu.exec(self.video.mapToGlobal(pos))
 
