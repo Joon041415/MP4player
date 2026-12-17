@@ -3,8 +3,7 @@ PySide6 를 사용한
 MP4 플레이어
 
 꼭 필요한 기능만 있음.
-.mp4", ".m4v", ".mkv", ".avi", ".mov", ".wmv", ".webm" 정상 재생 확인 AAC는 지원, ALAC는 아직 미지원.
-
+.mp4", ".m4v", ".mkv", ".avi", ".mov", ".wmv", ".webm" 
 ```의존성 설치```
 pip install "PySide6>=6.6"
 
