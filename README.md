@@ -4,6 +4,7 @@ MP4 플레이어
 
 꼭 필요한 기능만 있음.
 .mp4", ".m4v", ".mkv", ".avi", ".mov", ".wmv", ".webm" 
+
 ```의존성 설치```
 pip install "PySide6>=6.6"
 
